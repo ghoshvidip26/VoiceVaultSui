@@ -4,7 +4,7 @@ const features = [
   {
     icon: Mic,
     title: "Clone Your Voice",
-    description: "Upload audio, get a custom AI model stored forever on Walrus.",
+    description: "Upload audio, get a cloned AI voice, with the sample stored on Walrus.",
     color: "primary",
   },
   {
@@ -16,13 +16,13 @@ const features = [
   {
     icon: Zap,
     title: "x402 Pay-Per-Use",
-    description: "No subscription. Callers pay per session, instantly, on Sui.",
+    description: "No subscription. Try any voice for a small SUI micropayment.",
     color: "primary",
   },
   {
     icon: Shield,
     title: "On-Chain Ownership",
-    description: "VoiceIdentity NFT on Sui. Buyers get a LicensePass — no middlemen.",
+    description: "VoiceIdentity NFT on Sui. Buyers get a license — no middlemen.",
     color: "secondary",
   },
   {

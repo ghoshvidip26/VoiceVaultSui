@@ -1,6 +1,6 @@
 import { Button } from "@/components/ui/button";
 import { ArrowRight, Bot } from "lucide-react";
-import { Link } from "react-router-dom";
+import Link from "next/link";
 
 export function CTASection() {
   return (
@@ -21,16 +21,16 @@ export function CTASection() {
               <span className="gradient-text">work while you sleep.</span>
             </h2>
             <p className="text-muted-foreground max-w-md mx-auto mb-8 text-sm">
-              Mint on Sui. Deploy an agent. Earn per call — license or x402 micropayment.
+              Mint on Sui. Deploy an agent. Earn from licenses and x402 micropayments.
             </p>
             <div className="flex flex-col sm:flex-row gap-4 justify-center">
-              <Link to="/upload">
+              <Link href="/upload">
                 <Button variant="gradient" size="xl">
                   Create Your Voice
                   <ArrowRight className="h-5 w-5" />
                 </Button>
               </Link>
-              <Link to="/deploy">
+              <Link href="/deploy">
                 <Button size="xl" className="bg-white/10 hover:bg-white/20 backdrop-blur border border-white/20">
                   <Bot className="h-5 w-5" />
                   Deploy an Agent

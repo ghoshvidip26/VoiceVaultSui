@@ -1,5 +1,8 @@
-import { ConnectButton } from "@mysten/dapp-kit";
+"use client";
+import dynamic from "next/dynamic";
 
-export const WalletConnectButton = () => {
-  return <ConnectButton />;
-};
+// The dApp Kit button is a web component, which only exists in the browser.
+export const WalletConnectButton = dynamic(
+  () => import("@mysten/dapp-kit-react/ui").then((m) => m.ConnectButton),
+  { ssr: false, loading: () => <div className="h-10 w-32" /> },
+);

@@ -17,13 +17,13 @@ const steps = [
     step: "03",
     icon: Bot,
     title: "Deploy an Agent",
-    description: "Pick a template, configure LLM + price per call. Go live in seconds.",
+    description: "Pick a template, choose an LLM and write its prompt. Talk to it in seconds.",
   },
   {
     step: "04",
     icon: Coins,
-    title: "Earn Per Call",
-    description: "Full licenses, x402 micropayments, per-call fees — all split on-chain automatically.",
+    title: "Earn Per Use",
+    description: "Full licenses split on-chain automatically; pay-per-use goes straight to your wallet.",
   },
 ];
 

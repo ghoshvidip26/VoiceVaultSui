@@ -1,7 +1,10 @@
-import { Link, useLocation } from "react-router-dom";
+"use client";
+import Link from "next/link";
+import { usePathname } from "next/navigation";
 import { Menu, X } from "lucide-react";
-import { useEffect, useState } from "react";
-import { ConnectButton, useCurrentAccount, useSuiClient } from "@mysten/dapp-kit";
+import { useState } from "react";
+import { WalletConnectButton } from "@/components/wallet/WalletConnectButton";
+import { useBalance, useWallet } from "@/hooks/useWallet";
 
 const navLinks = [
   { href: "/", label: "Home" },
@@ -12,41 +15,10 @@ const navLinks = [
 ];
 
 export function Navbar() {
-  const location = useLocation();
+  const pathname = usePathname();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const account = useCurrentAccount();
-  const suiClient = useSuiClient();
-  const [suiBalance, setSuiBalance] = useState<number | null>(null);
-
-  const address = account?.address;
-  const isConnected = !!address;
-
-  useEffect(() => {
-    let cancelled = false;
-
-    async function fetchBalance() {
-      if (!address) {
-        setSuiBalance(null);
-        return;
-      }
-      try {
-        const balance = await suiClient.getBalance({ owner: address });
-        if (!cancelled) {
-          setSuiBalance(Number(balance.totalBalance) / 1_000_000_000);
-        }
-      } catch {
-        if (!cancelled) {
-          setSuiBalance(null);
-        }
-      }
-    }
-
-    fetchBalance();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [address, suiClient]);
+  const { address } = useWallet();
+  const suiBalance = useBalance(address);
 
   return (
     <nav className="fixed top-4 left-1/2 -translate-x-1/2 z-50 w-[94%] md:w-[88%] lg:w-[82%]">
@@ -54,7 +26,7 @@ export function Navbar() {
       <div className="rounded-2xl border border-white/10 bg-background/40 backdrop-blur-2xl shadow-[0_8px_30px_rgb(0,0,0,0.25)] transition-all duration-300 hover:shadow-[0_8px_40px_rgba(0,0,0,0.45)]">
         <div className="px-6 md:px-8 flex h-20 items-center justify-between">
           {/* Logo */}
-          <Link to="/" className="flex items-center gap-2 group">
+          <Link href="/" className="flex items-center gap-2 group">
             <div className="relative">
               <div className="absolute inset-0 bg-primary/30 blur-xl rounded-full group-hover:bg-primary/50 transition-all duration-300" />
               <img
@@ -73,8 +45,8 @@ export function Navbar() {
             {navLinks.map((link) => (
               <Link
                 key={link.href}
-                to={link.href}
-                className={`px-4 py-2 rounded-lg text-sm font-medium transition-all duration-300 ${location.pathname === link.href
+                href={link.href}
+                className={`px-4 py-2 rounded-lg text-sm font-medium transition-all duration-300 ${pathname === link.href
                   ? "text-primary bg-primary/10"
                   : "text-muted-foreground hover:text-foreground hover:bg-muted/40"
                   }`}
@@ -86,12 +58,12 @@ export function Navbar() {
 
           {/* Right Section */}
           <div className="hidden md:flex items-center gap-7">
-            {address && suiBalance !== null && (
+            {address && suiBalance !== undefined && (
               <div className="px-3 py-1 rounded-full bg-primary/10 text-xs font-medium text-primary">
                 {suiBalance.toFixed(3)} SUI
               </div>
             )}
-            <ConnectButton />
+            <WalletConnectButton />
           </div>
 
           {/* Mobile Menu Button */}
@@ -110,9 +82,9 @@ export function Navbar() {
               {navLinks.map((link) => (
                 <Link
                   key={link.href}
-                  to={link.href}
+                  href={link.href}
                   onClick={() => setMobileMenuOpen(false)}
-                  className={`px-4 py-3 rounded-lg text-sm font-medium transition-all duration-300 ${location.pathname === link.href
+                  className={`px-4 py-3 rounded-lg text-sm font-medium transition-all duration-300 ${pathname === link.href
                     ? "text-primary bg-primary/10"
                     : "text-muted-foreground hover:text-foreground hover:bg-muted/40"
                     }`}
@@ -122,7 +94,7 @@ export function Navbar() {
               ))}
 
               <div className="mt-2 flex items-center justify-center px-4">
-                <ConnectButton />
+                <WalletConnectButton />
               </div>
             </div>
           </div>

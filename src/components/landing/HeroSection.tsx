@@ -1,7 +1,6 @@
 import { Button } from "@/components/ui/button";
 import { ArrowRight, Play, Bot, Zap } from "lucide-react";
-import { Link } from "react-router-dom";
-import heroWaves from "@/assets/freq.mp4";
+import Link from "next/link";
 
 export function HeroSection() {
   return (
@@ -9,7 +8,7 @@ export function HeroSection() {
       {/* Background Effects */}
       <div className="absolute inset-0">
         <video
-          src={heroWaves}
+          src="/freq.mp4"
           autoPlay
           loop
           muted
@@ -60,7 +59,7 @@ export function HeroSection() {
             style={{ animationDelay: "0.15s" }}
           >
             <Zap className="h-3.5 w-3.5" />
-            New: x402 pay-per-use — callers pay per call, no subscription needed
+            New: x402 pay-per-use — try a voice without buying a license
           </div>
 
           {/* CTAs */}
@@ -68,13 +67,13 @@ export function HeroSection() {
             className="flex flex-col sm:flex-row gap-4 justify-center mb-16 animate-slide-up"
             style={{ animationDelay: "0.2s" }}
           >
-            <Link to="/upload">
+            <Link href="/upload">
               <Button size="xl" className="bg-blue-500 hover:bg-blue-600 text-white">
                 Create Your Voice
                 <ArrowRight className="h-5 w-5" />
               </Button>
             </Link>
-            <Link to="/deploy">
+            <Link href="/deploy">
               <Button
                 size="xl"
                 className="bg-white/10 hover:bg-white/20 backdrop-blur border border-white/20"
@@ -83,7 +82,7 @@ export function HeroSection() {
                 Deploy Agent
               </Button>
             </Link>
-            <Link to="/marketplace">
+            <Link href="/marketplace">
               <Button
                 size="xl"
                 variant="ghost"

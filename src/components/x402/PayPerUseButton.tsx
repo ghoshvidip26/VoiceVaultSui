@@ -1,266 +1,104 @@
-import { useState, useRef } from "react";
-import { Zap, Loader2, Volume2, ShoppingCart, AlertCircle } from "lucide-react";
+"use client";
+import { useEffect, useState } from "react";
+import { AlertCircle, Loader2, ShoppingCart, Volume2, Zap } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
-import { Badge } from "@/components/ui/badge";
-import { useX402Pay } from "@/hooks/useX402Pay";
-import { useSuiWallet } from "@/hooks/useSuiWallet";
-import { BACKEND_CONFIG } from "@/lib/api";
+import { useWallet } from "@/hooks/useWallet";
+import { api, ApiError, ensureSession, type VoiceInfo } from "@/lib/api";
+import { MAX_TTS_CHARS, mistToSui, X402_PRICE_MIST, X402_USES } from "@/lib/config";
+import { execute, transferTx } from "@/lib/contractCalls";
+import { redeemPayment, savePayment, settlePayments } from "@/lib/redeem";
 
-interface PayPerUseButtonProps {
-  voiceId: string;
-  modelUri: string;
-  creatorAddress: string;
-  voiceName: string;
-  /** Price in SUI per session (default 0.1) */
-  priceSui?: number;
-  /** Uses unlocked per payment (default 2) */
-  usesPerPayment?: number;
-  /** Called after user buys full license */
-  onUpgradeToBuy?: () => void;
-}
-
-export function PayPerUseButton({
-  voiceId,
-  modelUri,
-  creatorAddress,
-  voiceName,
-  priceSui = 0.1,
-  usesPerPayment = 2,
-  onUpgradeToBuy,
-}: PayPerUseButtonProps) {
-  const { isConnected, address } = useSuiWallet();
-  const { pay, isPaying } = useX402Pay();
+export function PayPerUseButton({ voice, onUpgradeToBuy }: { voice: VoiceInfo; onUpgradeToBuy: () => void }) {
+  const { address } = useWallet();
   const [open, setOpen] = useState(false);
   const [text, setText] = useState("");
   const [audioUrl, setAudioUrl] = useState<string | null>(null);
-  const [isGenerating, setIsGenerating] = useState(false);
-  const [passId, setPassId] = useState<string | null>(null);
-  const [usesLeft, setUsesLeft] = useState<number | null>(null);
+  const [busy, setBusy] = useState<"paying" | "generating" | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const price = mistToSui(X402_PRICE_MIST);
 
-  const handleOpen = () => {
-    setOpen(true);
-    setAudioUrl(null);
+  useEffect(() => () => void (audioUrl && URL.revokeObjectURL(audioUrl)), [audioUrl]);
+
+  const generate = async () => {
     setError(null);
-  };
-
-  const generate = async (currentPassId: string) => {
-    if (!text.trim() || !address) return;
-    setIsGenerating(true);
-    setError(null);
-
     try {
-      const resp = await fetch(`${BACKEND_CONFIG.BASE_URL}/api/tts/generate`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          modelUri,
-          text: text.trim(),
-          requesterAccount: address,
-          voiceObjectId: voiceId,
-          passId: currentPassId,
-        }),
-      });
-
-      if (!resp.ok) {
-        const err = await resp.json().catch(() => ({}));
-        throw new Error(err.message || err.error || "Generation failed");
+      setBusy("generating");
+      await ensureSession();
+      await settlePayments(address!, voice.objectId, "passes");
+      try {
+        setAudioUrl(URL.createObjectURL(await api.generate(voice.objectId, text.trim())));
+        return;
+      } catch (err) {
+        // The server is the authority on whether a pass is left; pay only when it says so.
+        if (!(err instanceof ApiError && err.status === 402)) throw err;
       }
-
-      const blob = await resp.blob();
-      const url = URL.createObjectURL(blob);
-      setAudioUrl(url);
-    } catch (err: any) {
-      setError(err.message);
+      setBusy("paying");
+      const payment = (txDigest: string) => ({ kind: "passes" as const, voiceObjectId: voice.objectId, txDigest, buyer: address! });
+      const txDigest = await execute(transferTx(voice.owner, X402_PRICE_MIST), (digest) => savePayment(payment(digest)));
+      await redeemPayment(payment(txDigest));
+      setBusy("generating");
+      setAudioUrl(URL.createObjectURL(await api.generate(voice.objectId, text.trim())));
+    } catch (err) {
+      setError((err as Error).message);
     } finally {
-      setIsGenerating(false);
+      setBusy(null);
     }
   };
-
-  const handlePayAndGenerate = async () => {
-    if (!text.trim()) {
-      setError("Enter some text first");
-      return;
-    }
-
-    setError(null);
-
-    // If we already have a pass with uses left, just generate
-    if (passId && usesLeft && usesLeft > 0) {
-      await generate(passId);
-      setUsesLeft((u) => (u !== null ? u - 1 : null));
-      return;
-    }
-
-    // Pay and get a new UsagePass
-    const result = await pay({
-      voiceId,
-      creatorAddress,
-      priceSui,
-      uses: usesPerPayment,
-    });
-
-    if (!result) return;
-
-    setPassId(result.passId ?? null);
-    setUsesLeft(result.usesRemaining);
-
-    await generate(result.passId ?? "");
-    setUsesLeft((u) => (u !== null ? u - 1 : null));
-  };
-
-  const hasActivePass = passId && usesLeft !== null && usesLeft > 0;
 
   return (
     <>
       <Button
         variant="outline"
         size="sm"
-        className="border-primary/40 text-primary hover:bg-primary/10 gap-1.5"
-        onClick={handleOpen}
+        className="border-primary/40 text-primary hover:bg-primary/10 gap-1.5 h-10"
+        onClick={() => setOpen(true)}
       >
         <Zap className="h-3.5 w-3.5" />
-        Try · {priceSui} SUI
+        Try · {price} SUI
       </Button>
 
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
-            <DialogTitle className="flex items-center gap-2">
-              <Zap className="h-4 w-4 text-primary" />
-              Pay-Per-Use · {voiceName}
-            </DialogTitle>
+            <DialogTitle>Pay-Per-Use · {voice.name}</DialogTitle>
             <DialogDescription>
-              {hasActivePass ? (
-                <span className="text-green-500 font-medium">
-                  {usesLeft} use{usesLeft !== 1 ? "s" : ""} remaining
-                </span>
-              ) : (
-                `Pay ${priceSui} SUI for ${usesPerPayment} voice generations`
-              )}
+              {price} SUI buys {X402_USES} generations, valid for 24 hours. You are only asked to pay when you have none left.
             </DialogDescription>
           </DialogHeader>
-
           <div className="space-y-4 pt-2">
             <Textarea
               placeholder="Enter text to speak…"
               value={text}
+              maxLength={MAX_TTS_CHARS}
               onChange={(e) => setText(e.target.value)}
               rows={3}
               className="resize-none"
             />
-
             {error && (
               <div className="flex items-center gap-2 text-sm text-destructive">
                 <AlertCircle className="h-4 w-4 shrink-0" />
                 {error}
               </div>
             )}
-
-            {audioUrl && (
-              <div className="space-y-2">
-                <div className="flex items-center gap-2 text-sm text-muted-foreground">
-                  <Volume2 className="h-4 w-4" />
-                  Generated audio
-                </div>
-                <audio
-                  ref={audioRef}
-                  src={audioUrl}
-                  controls
-                  autoPlay
-                  className="w-full h-10"
-                />
-              </div>
-            )}
-
-            <div className="flex flex-col gap-2">
-              <Button
-                onClick={handlePayAndGenerate}
-                disabled={isPaying || isGenerating || !text.trim() || !isConnected}
-                className="w-full"
-              >
-                {isPaying ? (
-                  <>
-                    <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                    Approving payment…
-                  </>
-                ) : isGenerating ? (
-                  <>
-                    <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                    Generating audio…
-                  </>
-                ) : hasActivePass ? (
-                  <>
-                    <Volume2 className="mr-2 h-4 w-4" />
-                    Generate ({usesLeft} left)
-                  </>
-                ) : (
-                  <>
-                    <Zap className="mr-2 h-4 w-4" />
-                    Pay {priceSui} SUI &amp; Generate
-                  </>
-                )}
-              </Button>
-
-              {/* Upsell after uses exhausted */}
-              {passId && usesLeft === 0 && (
-                <div className="rounded-lg border border-primary/20 bg-primary/5 p-3 text-center space-y-2">
-                  <p className="text-sm font-medium">
-                    Used all {usesPerPayment} generations!
-                  </p>
-                  <p className="text-xs text-muted-foreground">
-                    Buy the full license for unlimited access.
-                  </p>
-                  <div className="flex gap-2 justify-center">
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={handlePayAndGenerate}
-                    >
-                      <Zap className="mr-1 h-3.5 w-3.5" />
-                      Pay for more
-                    </Button>
-                    {onUpgradeToBuy && (
-                      <Button
-                        size="sm"
-                        onClick={() => {
-                          setOpen(false);
-                          onUpgradeToBuy();
-                        }}
-                      >
-                        <ShoppingCart className="mr-1 h-3.5 w-3.5" />
-                        Buy License
-                      </Button>
-                    )}
-                  </div>
-                </div>
-              )}
-
-              {!isConnected && (
-                <p className="text-xs text-center text-muted-foreground">
-                  Connect your wallet to pay
-                </p>
-              )}
-
-              <div className="flex items-center justify-center gap-3 pt-1">
-                <Badge variant="outline" className="text-xs">
-                  <Zap className="mr-1 h-3 w-3" />
-                  Sui Testnet
-                </Badge>
-                <span className="text-xs text-muted-foreground">
-                  {usesPerPayment} uses · 24 h expiry · no subscription
-                </span>
-              </div>
-            </div>
+            {audioUrl && <audio src={audioUrl} controls autoPlay className="w-full h-10" />}
+            <Button onClick={generate} disabled={!!busy || !text.trim() || !address} className="w-full">
+              {busy ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Volume2 className="mr-2 h-4 w-4" />}
+              {busy === "paying" ? "Approving payment…" : busy === "generating" ? "Generating audio…" : "Generate"}
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              className="w-full"
+              onClick={() => {
+                setOpen(false);
+                onUpgradeToBuy();
+              }}
+            >
+              <ShoppingCart className="mr-1 h-3.5 w-3.5" />
+              Buy a full license instead
+            </Button>
           </div>
         </DialogContent>
       </Dialog>

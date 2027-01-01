@@ -1,270 +1,134 @@
-import { useState, useEffect } from "react";
-import { VoiceMetadata } from "@/hooks/useVoiceMetadata";
-import { VoiceWithWalrusMetadata } from "@/hooks/useVoicesWithWalrusMetadata";
-import { usePayForInference } from "@/hooks/usePayForInference";
-import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
-import { Button } from "@/components/ui/button";
+"use client";
+import Link from "next/link";
+import { useState } from "react";
+import { Coins, Loader2, Play, ShoppingCart } from "lucide-react";
+import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
-import { Loader2, ShoppingCart, Coins, Play } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { formatAddress } from "@/lib/sui";
-import { isWalrusUri } from "@/lib/walrus";
-import { isVoicePurchased, PURCHASED_VOICES_EVENT } from "@/lib/purchasedVoices";
 import { PayPerUseButton } from "@/components/x402/PayPerUseButton";
-import { useSuiWallet } from "@/hooks/useSuiWallet";
+import { useWallet } from "@/hooks/useWallet";
+import { api, ensureSession, type VoiceInfo } from "@/lib/api";
+import { mistToSui, splitPayment } from "@/lib/config";
+import { buyLicenseTx, execute } from "@/lib/contractCalls";
+import { redeemPayment, savePayment, settlePayments } from "@/lib/redeem";
 
-interface VoiceMarketplaceCardProps {
-  voice: VoiceWithWalrusMetadata;
-  onPaymentSuccess?: (txHash: string, voice: VoiceMetadata, metadata?: { mintsLicensePass: boolean }) => void;
+export const formatAddress = (address: string) => `${address.slice(0, 6)}...${address.slice(-4)}`;
+
+interface Props {
+  voice: VoiceInfo;
+  owned?: "owner" | "license" | "pass";
+  onPurchased: () => void;
 }
 
-export function VoiceMarketplaceCard({ voice, onPaymentSuccess }: VoiceMarketplaceCardProps) {
-  const { address } = useSuiWallet();
-  const { payForInference, getPaymentBreakdown, isPaying } = usePayForInference();
-  const [showPaymentDialog, setShowPaymentDialog] = useState(false);
-  const [breakdown, setBreakdown] = useState<{
-    total: number;
-    platformFee: number;
-    royalty: number;
-    creator: number;
-  } | null>(null);
-  const [isPurchased, setIsPurchased] = useState(() =>
-    isVoicePurchased(voice.objectId, voice.owner, address || undefined)
-  );
+export function VoiceMarketplaceCard({ voice, owned, onPurchased }: Props) {
+  const { address } = useWallet();
+  const [confirming, setConfirming] = useState(false);
+  const [isPaying, setIsPaying] = useState(false);
+  const [bought, setBought] = useState(false);
+  const isOwn = address === voice.owner;
+  const available = isOwn || bought || !!owned;
+  const parts = splitPayment(BigInt(voice.priceMist));
 
-  const price = voice.pricePerUse;
-  const isWalrus = isWalrusUri(voice.modelUri);
-  const isLegacyWalrus = voice.modelUri.startsWith("walrus://");
-
-  useEffect(() => {
-    const updatePurchasedState = () => {
-      setIsPurchased(isVoicePurchased(voice.objectId, voice.owner, address || undefined));
-    };
-
-    updatePurchasedState();
-    window.addEventListener(PURCHASED_VOICES_EVENT, updatePurchasedState);
-    window.addEventListener("storage", updatePurchasedState);
-
-    return () => {
-      window.removeEventListener(PURCHASED_VOICES_EVENT, updatePurchasedState);
-      window.removeEventListener("storage", updatePurchasedState);
-    };
-  }, [voice.objectId, voice.owner, address]);
-  
-  // Fetch breakdown from backend when dialog opens, fallback to local calculation
-  useEffect(() => {
-    if (showPaymentDialog && !breakdown) {
-      const fetchBreakdown = async () => {
-        try {
-          const { backendApi } = await import("@/lib/api");
-          const result = await backendApi.getPaymentBreakdown(price);
-          setBreakdown({
-            total: result.totalAmount,
-            platformFee: result.breakdown.platformFee.amount,
-            royalty: result.breakdown.royalty.amount,
-            creator: result.breakdown.creator.amount,
-          });
-        } catch (err) {
-          console.error("Failed to fetch breakdown from backend, using local calculation:", err);
-          // Fallback to local calculation
-          const localBreakdown = getPaymentBreakdown(price);
-          setBreakdown(localBreakdown);
-        }
-      };
-      fetchBreakdown();
-    } else if (!showPaymentDialog) {
-      // Reset when dialog closes
-      setBreakdown(null);
-    }
-  }, [showPaymentDialog, price]);
-  
-  // Ensure we have a breakdown to display (use local as default)
-  const displayBreakdown = breakdown || getPaymentBreakdown(price);
-
-  const handlePurchase = async () => {
-    setShowPaymentDialog(false);
-
-    const result = await payForInference({
-      voiceId: voice.objectId,       // VoiceIdentity object ID → minted into LicensePass
-      creatorAddress: voice.owner,
-      amount: price,
-      royaltyRecipient: voice.owner,
-      onSuccess: (txHash, metadata) => {
-        if (onPaymentSuccess) {
-          onPaymentSuccess(txHash, voice, metadata);
-        }
-      },
-    });
-
-    if (result?.success) {
-      // Payment successful - trigger voice generation in parent component
+  const purchase = async () => {
+    setConfirming(false);
+    setIsPaying(true);
+    try {
+      // Sign in before paying, so a declined signature never strands a payment.
+      await ensureSession();
+      await settlePayments(address!, voice.objectId, "purchases");
+      // The payment just settled may already have bought this voice.
+      if (!(await api.library()).some((v) => v.objectId === voice.objectId && v.access === "license")) {
+        const payment = (txDigest: string) => ({ kind: "purchases" as const, voiceObjectId: voice.objectId, txDigest, buyer: address! });
+        const tx = await buyLicenseTx(voice.objectId, voice.owner, voice.priceMist);
+        const txDigest = await execute(tx, (digest) => savePayment(payment(digest)));
+        await redeemPayment(payment(txDigest));
+      }
+      setBought(true);
+      onPurchased();
+      toast.success("Voice purchased!", { description: "Use it on the Create Voice page." });
+    } catch (err) {
+      toast.error("Purchase failed", { description: (err as Error).message });
+    } finally {
+      setIsPaying(false);
     }
   };
 
   return (
     <>
-      <Card className="hover:shadow-lg transition-shadow">
+      <Card className="hover:shadow-lg transition-shadow" data-testid="voice-card">
         <CardHeader>
-          <CardTitle className="flex items-center justify-between">
+          <CardTitle className="flex items-center justify-between gap-2">
             <span>{voice.name}</span>
             <div className="flex items-center gap-2">
-              {isWalrus && (
-                <Badge variant="outline" className="text-xs">
-                  Walrus
-                </Badge>
-              )}
-              {isLegacyWalrus && (
-                <Badge variant="outline" className="text-xs">
-                  Legacy Walrus
-                </Badge>
-              )}
-              {isPurchased && (
-                <Badge variant="default" className="text-xs bg-green-600">
-                  Purchased
-                </Badge>
-              )}
-              <Badge variant="secondary">
-                {price.toFixed(4)} SUI
-              </Badge>
+              {available && <Badge className="text-xs bg-green-600">{isOwn ? "Yours" : "Purchased"}</Badge>}
+              <Badge variant="secondary">{voice.price.toFixed(4)} SUI</Badge>
             </div>
           </CardTitle>
-          <CardDescription>
-            {voice.description || `by ${formatAddress(voice.owner)}`}
-          </CardDescription>
+          <CardDescription>{voice.description || `by ${formatAddress(voice.owner)}`}</CardDescription>
         </CardHeader>
         <CardContent className="space-y-3">
-          {voice.previewAudioUrl && (
-            <div className="space-y-2">
-              <span className="text-xs text-muted-foreground">Preview:</span>
-              <audio 
-                src={voice.previewAudioUrl} 
-                controls 
-                className="w-full h-8"
-                preload="metadata"
-              />
-            </div>
-          )}
+          <div className="space-y-2">
+            <span className="text-xs text-muted-foreground">Preview:</span>
+            <audio src={voice.previewUrl} controls className="w-full h-8" preload="none" />
+          </div>
           <div className="text-sm space-y-1">
             <div>
-              <span className="text-muted-foreground">Rights:</span>{" "}
-              <span className="font-medium">{voice.rights}</span>
+              <span className="text-muted-foreground">Rights:</span> <span className="font-medium">{voice.rights}</span>
             </div>
             <div>
               <span className="text-muted-foreground">Creator:</span>{" "}
               <span className="font-mono text-xs">{formatAddress(voice.owner)}</span>
             </div>
-            {isWalrus && (
-              <div>
-                <span className="text-muted-foreground">Storage:</span>{" "}
-                <span className="text-xs text-green-600">Walrus (Content-Addressed)</span>
-              </div>
-            )}
-            {isLegacyWalrus && (
-              <div>
-                <span className="text-muted-foreground">Storage:</span>{" "}
-                <span className="text-xs text-amber-600">Walrus (Legacy)</span>
-              </div>
-            )}
           </div>
         </CardContent>
         <CardFooter className="flex flex-col gap-2">
-          {isPurchased ? (
-            <Button
-              variant="outline"
-              className="w-full"
-              onClick={() => { window.location.href = "/upload"; }}
-            >
-              <Play className="mr-2 h-4 w-4" />
-              Use in Upload Page
+          {available ? (
+            <Button asChild variant="outline" className="w-full">
+              <Link href="/upload">
+                <Play className="mr-2 h-4 w-4" />
+                Use in Create Voice
+              </Link>
             </Button>
           ) : (
             <div className="flex w-full gap-2">
-              {/* Pay-per-use: try before buying */}
-              <PayPerUseButton
-                voiceId={voice.objectId}
-                modelUri={voice.modelUri}
-                creatorAddress={voice.owner}
-                voiceName={voice.name}
-                priceSui={0.1}
-                usesPerPayment={2}
-                onUpgradeToBuy={() => setShowPaymentDialog(true)}
-              />
-
-              {/* Full license purchase */}
-              <Button
-                onClick={() => setShowPaymentDialog(true)}
-                disabled={isPaying}
-                className="flex-1"
-              >
-                {isPaying ? (
-                  <>
-                    <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                    Processing...
-                  </>
-                ) : (
-                  <>
-                    <ShoppingCart className="mr-2 h-4 w-4" />
-                    Buy Voice
-                  </>
-                )}
+              <PayPerUseButton voice={voice} onUpgradeToBuy={() => setConfirming(true)} />
+              <Button onClick={() => setConfirming(true)} disabled={isPaying} className="flex-1">
+                {isPaying ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <ShoppingCart className="mr-2 h-4 w-4" />}
+                {isPaying ? "Processing..." : "Buy Voice"}
               </Button>
             </div>
           )}
         </CardFooter>
       </Card>
 
-      {/* Payment Confirmation Dialog */}
-      <Dialog open={showPaymentDialog} onOpenChange={setShowPaymentDialog}>
+      <Dialog open={confirming} onOpenChange={setConfirming}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Confirm Payment</DialogTitle>
-            <DialogDescription>
-              Review the payment breakdown before proceeding
-            </DialogDescription>
+            <DialogDescription>Review the payment breakdown before proceeding</DialogDescription>
           </DialogHeader>
-
-          <div className="space-y-4 py-4">
-            <div className="flex justify-between items-center">
-              <span className="text-sm text-muted-foreground">Voice:</span>
-              <span className="font-medium">{voice.name}</span>
-            </div>
-
-            <div className="border-t pt-4 space-y-2">
-              <div className="flex justify-between items-center text-sm">
-                <span className="text-muted-foreground">Total Amount:</span>
-                <span className="font-medium">{displayBreakdown.total.toFixed(4)} SUI</span>
+          <dl className="space-y-2 py-4 text-sm">
+            {[
+              ["Total Amount", BigInt(voice.priceMist)],
+              ["Platform Fee (2.5%)", parts.platformFee],
+              ["Royalty (10%)", parts.royalty],
+              ["Creator Receives", parts.creator],
+            ].map(([label, mist]) => (
+              <div key={String(label)} className="flex justify-between">
+                <dt className="text-muted-foreground">{String(label)}</dt>
+                <dd>{mistToSui(mist as bigint).toFixed(4)} SUI</dd>
               </div>
-              <div className="flex justify-between items-center text-sm">
-                <span className="text-muted-foreground">Platform Fee (2.5%):</span>
-                <span>{displayBreakdown.platformFee.toFixed(4)} SUI</span>
-              </div>
-              <div className="flex justify-between items-center text-sm">
-                <span className="text-muted-foreground">Royalty (10%):</span>
-                <span>{displayBreakdown.royalty.toFixed(4)} SUI</span>
-              </div>
-              <div className="flex justify-between items-center text-sm font-medium border-t pt-2">
-                <span>Creator Receives:</span>
-                <span className="text-primary">{displayBreakdown.creator.toFixed(4)} SUI</span>
-              </div>
-            </div>
-          </div>
-
+            ))}
+          </dl>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setShowPaymentDialog(false)}>
+            <Button variant="outline" onClick={() => setConfirming(false)}>
               Cancel
             </Button>
-            <Button onClick={handlePurchase} disabled={isPaying}>
-              {isPaying ? (
-                <>
-                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                  Processing...
-                </>
-              ) : (
-                <>
-                  <Coins className="mr-2 h-4 w-4" />
-                  Confirm Payment
-                </>
-              )}
+            <Button onClick={purchase} disabled={isPaying}>
+              <Coins className="mr-2 h-4 w-4" />
+              Confirm Payment
             </Button>
           </DialogFooter>
         </DialogContent>

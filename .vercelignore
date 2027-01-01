@@ -1,8 +1,12 @@
 node_modules
-dist
-backend
+.next
+.data
 .env
-.env.local
+.env.*
+!.env.example
+tests
+test-results
+playwright-report
+contracts
+docs
 *.log
-.DS_Store
-

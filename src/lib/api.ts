@@ -1,217 +1,126 @@
-const getBackendUrl = () => {
-  const envUrl = import.meta.env.VITE_PROXY_URL || import.meta.env.VITE_API_URL || import.meta.env.VITE_BACKEND_URL;
-  return envUrl || "http://localhost:8000";
-};
+import { dAppKit } from "./dapp-kit";
+import { loginMessage } from "./loginMessage";
 
-async function readError(response: Response, fallbackMessage: string): Promise<never> {
-  const errorText = await response.text();
-  let errorData: { error?: string; message?: string };
-
-  try {
-    errorData = JSON.parse(errorText);
-  } catch {
-    errorData = { error: errorText || fallbackMessage };
-  }
-
-  throw new Error(errorData.error || errorData.message || fallbackMessage);
+export interface VoiceInfo {
+  objectId: string;
+  owner: string;
+  name: string;
+  modelUri: string;
+  rights: string;
+  priceMist: string;
+  price: number;
+  description: string;
+  previewUrl: string;
 }
 
-export const BACKEND_CONFIG = {
-  get BASE_URL() {
-    return getBackendUrl();
-  },
-  ENDPOINTS: {
-    UNIFIED_TTS: "/api/tts/generate",
-    PAYMENT_BREAKDOWN: "/api/payment/breakdown",
-    VOICE_PROCESS: "/api/voice/process",
-    WALRUS_UPLOAD: "/api/walrus/upload",
-    WALRUS_DOWNLOAD: "/api/walrus/download",
-    WALRUS_DELETE: "/api/walrus/delete",
-    TTS_CLONE: "/api/tts/clone",
-  },
-};
+export interface LibraryVoice extends VoiceInfo {
+  access: "owner" | "license" | "pass";
+  usesRemaining: number | null;
+}
 
-export const backendApi = {
-  async generateTTS(
-    modelUri: string,
-    text: string,
-    requesterAccount?: string,
-    voiceObjectId?: string,
-    purchaseTxHash?: string,
-    creatorAddress?: string,
-  ): Promise<Blob> {
-    const response = await fetch(`${BACKEND_CONFIG.BASE_URL}${BACKEND_CONFIG.ENDPOINTS.UNIFIED_TTS}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        modelUri,
-        text,
-        ...(requesterAccount ? { requesterAccount } : {}),
-        ...(voiceObjectId ? { voiceObjectId } : {}),
-        ...(purchaseTxHash ? { purchaseTxHash } : {}),
-        ...(creatorAddress ? { creatorAddress } : {}),
-      }),
-    });
+export interface Agent {
+  id: string;
+  status: "live" | "paused";
+  agent_name: string;
+  llm_provider: string;
+  price_per_call: number;
+  voice_name: string;
+  calls_count: number;
+}
 
-    if (!response.ok) {
-      await readError(response, "TTS generation failed");
-    }
+export class ApiError extends Error {
+  constructor(public status: number, message: string) {
+    super(message);
+  }
+}
 
-    return response.blob();
-  },
+async function request(path: string, init: RequestInit = {}): Promise<Response> {
+  const response = await fetch(path, init);
+  if (!response.ok) {
+    const body = (await response.json().catch(() => ({}))) as { error?: string };
+    // Vercel's own errors (413, 504) are not JSON.
+    throw new ApiError(response.status, body.error || `Request failed (${response.status})`);
+  }
+  return response;
+}
 
-  async cloneTTS(audioFile: File | Blob, text: string): Promise<Blob> {
-    const formData = new FormData();
-    formData.append("audio", audioFile, "reference.wav");
-    formData.append("text", text);
+const asJson = (method: string, body: unknown): RequestInit => ({
+  method,
+  headers: { "content-type": "application/json" },
+  body: JSON.stringify(body),
+});
 
-    const response = await fetch(`${BACKEND_CONFIG.BASE_URL}${BACKEND_CONFIG.ENDPOINTS.TTS_CLONE}`, {
-      method: "POST",
-      body: formData,
-    });
+let signingIn: Promise<void> | null = null;
 
-    if (!response.ok) {
-      await readError(response, "Voice cloning failed");
-    }
+/** Makes sure the session cookie belongs to the connected wallet, asking for a signature if not. */
+export async function ensureSession() {
+  const address = dAppKit.stores.$connection.get().account?.address;
+  if (!address) throw new Error("Connect your wallet first");
+  signingIn ??= (async () => {
+    const current = (await (await request("/api/auth/session")).json()) as { address: string | null };
+    if (current.address === address) return;
+    const issuedAt = new Date().toISOString();
+    const message = new TextEncoder().encode(loginMessage(window.location.host, address, issuedAt));
+    const { signature } = await dAppKit.signPersonalMessage({ message });
+    await request("/api/auth/session", asJson("POST", { address, issuedAt, signature }));
+  })().finally(() => {
+    signingIn = null;
+  });
+  return signingIn;
+}
 
-    return response.blob();
-  },
+async function authed(path: string, init?: RequestInit) {
+  await ensureSession();
+  return request(path, init);
+}
 
-  async getPaymentBreakdown(amount: number) {
-    const response = await fetch(`${BACKEND_CONFIG.BASE_URL}${BACKEND_CONFIG.ENDPOINTS.PAYMENT_BREAKDOWN}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ amount }),
-    });
+const get = async <T>(response: Promise<Response>) => (await (await response).json()) as T;
 
-    if (!response.ok) {
-      await readError(response, "Failed to calculate payment breakdown");
-    }
+export const api = {
+  voices: async (owner?: string) =>
+    (await get<{ voices: VoiceInfo[] }>(request(`/api/voices${owner ? `?owner=${owner}` : ""}`))).voices,
 
-    return response.json();
-  },
-
-  async processVoiceModel(
-    audioFile: File,
-    name: string,
-    owner: string,
-    voiceId: string,
-    description?: string,
-  ) {
-    const formData = new FormData();
-    formData.append("audio", audioFile);
-    formData.append("name", name);
-    formData.append("owner", owner);
-    formData.append("voiceId", voiceId);
-    if (description) {
-      formData.append("description", description);
-    }
-
-    const response = await fetch(`${BACKEND_CONFIG.BASE_URL}${BACKEND_CONFIG.ENDPOINTS.VOICE_PROCESS}`, {
-      method: "POST",
-      body: formData,
-    });
-
-    if (!response.ok) {
-      await readError(response, "Voice processing failed");
-    }
-
-    return response.json();
+  publishVoice: (audio: Blob, name: string, description: string) => {
+    const form = new FormData();
+    form.append("audio", audio, "reference.wav");
+    form.append("name", name);
+    form.append("description", description);
+    return get<{ uri: string }>(authed("/api/voices", { method: "POST", body: form }));
   },
 
-  async uploadToWalrus(
-    accountOrUri: string,
-    voiceIdOrAccount: string,
-    bundleFiles: {
-      embedding: Blob;
-      config: Blob;
-      meta: Blob;
-      preview?: Blob;
-    },
-  ) {
-    const formData = new FormData();
-    formData.append("embedding.bin", bundleFiles.embedding, "embedding.bin");
-    formData.append("config.json", bundleFiles.config, "config.json");
-    formData.append("meta.json", bundleFiles.meta, "meta.json");
-    if (bundleFiles.preview) {
-      formData.append("preview.wav", bundleFiles.preview, "preview.wav");
-    }
+  deleteVoice: async (uri: string) => void (await authed("/api/voices", asJson("DELETE", { uri }))),
 
-    const headers: Record<string, string> = {};
-    if (accountOrUri.startsWith("walrus://")) {
-      headers["X-Walrus-Uri"] = accountOrUri;
-      headers["X-Sui-Account"] = voiceIdOrAccount;
-    } else {
-      headers["X-Sui-Account"] = accountOrUri;
-      headers["X-Voice-Id"] = voiceIdOrAccount;
-    }
+  library: async () => (await get<{ voices: LibraryVoice[] }>(authed("/api/library"))).voices,
 
-    const response = await fetch(`${BACKEND_CONFIG.BASE_URL}${BACKEND_CONFIG.ENDPOINTS.WALRUS_UPLOAD}`, {
-      method: "POST",
-      headers,
-      body: formData,
-    });
+  generate: async (voiceObjectId: string, text: string) =>
+    (await authed("/api/tts/generate", asJson("POST", { voiceObjectId, text }))).blob(),
 
-    if (!response.ok) {
-      await readError(response, "Walrus upload failed");
-    }
-
-    return response.json();
+  clone: async (audio: Blob, text: string) => {
+    const form = new FormData();
+    form.append("audio", audio, "reference.wav");
+    form.append("text", text);
+    return (await authed("/api/tts/clone", { method: "POST", body: form })).blob();
   },
 
-  async downloadFromWalrus(
-    uri: string,
-    filename: string,
-    requesterAccount?: string,
-    voiceObjectId?: string,
-    purchaseTxHash?: string,
-    creatorAddress?: string
-  ): Promise<ArrayBuffer> {
-    const response = await fetch(`${BACKEND_CONFIG.BASE_URL}${BACKEND_CONFIG.ENDPOINTS.WALRUS_DOWNLOAD}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ uri, filename, requesterAccount, voiceObjectId, purchaseTxHash, creatorAddress }),
-    });
+  redeem: async (kind: "purchases" | "passes", voiceObjectId: string, txDigest: string) =>
+    void (await authed(`/api/${kind}`, asJson("POST", { voiceObjectId, txDigest }))),
 
-    if (!response.ok) {
-      await readError(response, "Walrus download failed");
-    }
+  agents: async () => (await get<{ agents: Agent[] }>(authed("/api/agents"))).agents,
 
-    return response.arrayBuffer();
-  },
+  createAgent: async (input: {
+    voiceObjectId: string;
+    agentName: string;
+    templateId: string;
+    systemPrompt: string;
+    llm: string;
+    pricePerCall: number;
+  }) => (await get<{ agent: Agent }>(authed("/api/agents", asJson("POST", input)))).agent,
 
-  async deleteFromWalrus(uri: string, account: string) {
-    const response = await fetch(`${BACKEND_CONFIG.BASE_URL}${BACKEND_CONFIG.ENDPOINTS.WALRUS_DELETE}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ uri, account }),
-    });
+  setAgentStatus: async (id: string, status: Agent["status"]) =>
+    void (await authed(`/api/agents/${id}`, asJson("PATCH", { status }))),
 
-    if (!response.ok) {
-      await readError(response, "Walrus delete failed");
-    }
+  deleteAgent: async (id: string) => void (await authed(`/api/agents/${id}`, { method: "DELETE" })),
 
-    return response.json();
-  },
-
-  async downloadModelFile(
-    uri: string,
-    filename: string,
-    requesterAccount?: string,
-    voiceObjectId?: string,
-    purchaseTxHash?: string,
-    creatorAddress?: string
-  ): Promise<ArrayBuffer> {
-    if (uri.startsWith("walrus://")) {
-      return backendApi.downloadFromWalrus(uri, filename, requesterAccount, voiceObjectId, purchaseTxHash, creatorAddress);
-    }
-    throw new Error(`Unsupported model URI format: ${uri}`);
-  },
-
-  async deleteModelBundle(uri: string, account: string) {
-    if (uri.startsWith("walrus://")) {
-      return backendApi.deleteFromWalrus(uri, account);
-    }
-    throw new Error(`Unsupported model URI format: ${uri}`);
-  },
+  startAgentSession: (id: string) =>
+    get<{ signedUrl: string }>(authed(`/api/agents/${id}/session`, { method: "POST" })),
 };

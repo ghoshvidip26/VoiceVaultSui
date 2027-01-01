@@ -1,7 +1,9 @@
+"use client";
 import { useState, useEffect } from "react";
-import { useVoiceRegister } from "@/hooks/useVoiceRegister";
-import { useVoiceUnregister } from "@/hooks/useVoiceUnregister";
-import { useSuiWallet } from "@/hooks/useSuiWallet";
+import { useQueryClient } from "@tanstack/react-query";
+import { useVoices, useWallet } from "@/hooks/useWallet";
+import { api, ensureSession } from "@/lib/api";
+import { deleteVoiceTx, execute, registerVoiceTx } from "@/lib/contractCalls";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -9,8 +11,6 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Loader2, CheckCircle2, AlertCircle, Trash2 } from "lucide-react";
 import { toast } from "sonner";
-import { useVoiceMetadata } from "@/hooks/useVoiceMetadata";
-import { fetchManifestFromUri, isWalrusUri } from "@/lib/walrus";
 
 interface VoiceRegistrationFormProps {
   autoName?: string;
@@ -18,9 +18,10 @@ interface VoiceRegistrationFormProps {
 }
 
 export function VoiceRegistrationForm({ autoName = "", autoModelUri = "" }: VoiceRegistrationFormProps) {
-  const { registerVoice, isRegistering } = useVoiceRegister();
-  const { unregisterVoice, isUnregistering } = useVoiceUnregister();
-  const { address, isConnected } = useSuiWallet();
+  const { address, isConnected } = useWallet();
+  const queryClient = useQueryClient();
+  const [isRegistering, setIsRegistering] = useState(false);
+  const [isUnregistering, setIsUnregistering] = useState(false);
   const [formData, setFormData] = useState({
     name: autoName,
     modelUri: autoModelUri,
@@ -28,8 +29,9 @@ export function VoiceRegistrationForm({ autoName = "", autoModelUri = "" }: Voic
     pricePerUse: "0.1",
   });
 
-  // Check if user already has a registered voice (fetched from blockchain)
-  const { metadata: existingVoice, isLoading: checkingVoice } = useVoiceMetadata(address || null);
+  // Voices this wallet has registered on-chain and uploaded here
+  const { data: voices, isLoading: checkingVoice } = useVoices(address);
+  const existingVoice = voices?.[0];
 
   // Update form when auto-fill values change
   useEffect(() => {
@@ -67,28 +69,8 @@ export function VoiceRegistrationForm({ autoName = "", autoModelUri = "" }: Voic
       return;
     }
 
-    if (!isWalrusUri(formData.modelUri.trim())) {
-      toast.error("Invalid model URI format", {
-        description: "Only Walrus URIs are accepted (format: walrus://<manifest_blob_id>)",
-      });
-      return;
-    }
-
-    let manifestOwner = "";
-    try {
-      const manifest = await fetchManifestFromUri(formData.modelUri.trim());
-      manifestOwner = manifest.owner;
-    } catch {
-      toast.error("Unable to load Walrus manifest", {
-        description: "Check that the URI exists and the Walrus aggregator is reachable",
-      });
-      return;
-    }
-
-    if (manifestOwner && address && manifestOwner.toLowerCase() !== address.toLowerCase()) {
-      toast.error("URI owner mismatch", {
-        description: "The Walrus manifest owner must match your connected wallet address",
-      });
+    if (!formData.modelUri.trim().startsWith("walrus://")) {
+      toast.error("Invalid model URI format", { description: "Expected walrus://<manifest_blob_id>" });
       return;
     }
 
@@ -103,37 +85,34 @@ export function VoiceRegistrationForm({ autoName = "", autoModelUri = "" }: Voic
       return;
     }
 
-    toast.info("Registering voice on Sui blockchain...");
-    const result = await registerVoice({
-      name: formData.name.trim(),
-      modelUri: formData.modelUri.trim(),
-      rights: formData.rights.trim(),
-      pricePerUse: price,
-    });
-
-    if (result?.success) {
-      setFormData({
-        name: "",
-        modelUri: "",
-        rights: "commercial",
-        pricePerUse: "0.1",
-      });
-
-      toast.success("Voice registered on-chain successfully!", {
-        description: `Transaction: ${result.transactionHash.slice(0, 8)}...${result.transactionHash.slice(-6)}`,
-        duration: 7000,
-        action: {
-          label: "View on Explorer",
-          onClick: () => {
-            window.open(`https://suiscan.xyz/testnet/tx/${result.transactionHash}`, '_blank');
-          },
-        },
-      });
-
-      setTimeout(() => {
-        window.location.reload();
-      }, 2000);
+    toast.info("Please approve the transaction in your wallet...");
+    setIsRegistering(true);
+    try {
+      const digest = await execute(await registerVoiceTx(address, {
+        name: formData.name.trim(),
+        modelUri: formData.modelUri.trim(),
+        rights: formData.rights.trim(),
+        price,
+      }));
+      setFormData({ name: "", modelUri: "", rights: "commercial", pricePerUse: "0.1" });
+      toast.success("Voice registered on-chain successfully!", explorerLink(digest));
+      refreshSoon();
+    } catch (err) {
+      toast.error("Registration failed", { description: (err as Error).message });
+    } finally {
+      setIsRegistering(false);
     }
+  };
+
+  const explorerLink = (digest: string) => ({
+    description: `Transaction: ${digest.slice(0, 8)}...${digest.slice(-6)}`,
+    duration: 7000,
+    action: { label: "View on Explorer", onClick: () => window.open(`https://suiscan.xyz/testnet/tx/${digest}`, "_blank") },
+  });
+
+  // The indexer lags a few seconds behind the chain.
+  const refreshSoon = () => {
+    for (const delay of [1500, 6000]) setTimeout(() => queryClient.invalidateQueries({ queryKey: ["voices"] }), delay);
   };
 
   const handleDelete = async () => {
@@ -153,38 +132,20 @@ export function VoiceRegistrationForm({ autoName = "", autoModelUri = "" }: Voic
 
     if (!confirmed) return;
 
-    toast.info("Deleting voice on Sui blockchain...");
-    const result = await unregisterVoice(existingVoice.objectId);
-
-    if (result?.success) {
-      if (existingVoice.modelUri && (existingVoice.modelUri.startsWith("walrus://") || existingVoice.modelUri.startsWith("walrus://"))) {
-        try {
-          toast.info("Deleting voice bundle from storage...");
-          const { backendApi } = await import("@/lib/api");
-          await backendApi.deleteModelBundle(existingVoice.modelUri, address);
-          toast.success("Voice deleted from storage");
-        } catch (err: any) {
-          console.error("Error deleting from storage:", err);
-          toast.warning("Voice deleted on-chain, but storage deletion failed", {
-            description: err.message || "Voice files may still exist in storage",
-          });
-        }
-      }
-
-      toast.success("Voice deleted successfully!", {
-        description: `Transaction: ${result.transactionHash.slice(0, 8)}...${result.transactionHash.slice(-6)}`,
-        duration: 7000,
-        action: {
-          label: "View on Explorer",
-          onClick: () => {
-            window.open(`https://suiscan.xyz/testnet/tx/${result.transactionHash}`, '_blank');
-          },
-        },
-      });
-
-      setTimeout(() => {
-        window.location.reload();
-      }, 2000);
+    setIsUnregistering(true);
+    try {
+      // Sign in first, so the storage cleanup cannot be blocked after the on-chain delete.
+      await ensureSession();
+      const digest = await execute(await deleteVoiceTx(existingVoice.objectId));
+      await api.deleteVoice(existingVoice.modelUri).catch((err: Error) =>
+        toast.warning("Voice deleted on-chain, but storage cleanup failed", { description: err.message }),
+      );
+      toast.success("Voice deleted successfully!", explorerLink(digest));
+      refreshSoon();
+    } catch (err) {
+      toast.error("Deletion failed", { description: (err as Error).message });
+    } finally {
+      setIsUnregistering(false);
     }
   };
 
@@ -207,13 +168,13 @@ export function VoiceRegistrationForm({ autoName = "", autoModelUri = "" }: Voic
                   <strong>Voice Name:</strong> {existingVoice.name}
                 </p>
                 <p>
-                  <strong>Voice ID:</strong> {existingVoice.voiceId}
+                  <strong>Object ID:</strong> {existingVoice.objectId}
                 </p>
                 <p>
                   <strong>Model URI:</strong> {existingVoice.modelUri}
                 </p>
                 <p>
-                  <strong>Price:</strong> {existingVoice.pricePerUse} SUI per use
+                  <strong>Price:</strong> {existingVoice.price} SUI per use
                 </p>
                 <p className="text-sm text-muted-foreground mt-2">
                   The contract allows only one voice per wallet address. You can delete this voice to register a new one.
