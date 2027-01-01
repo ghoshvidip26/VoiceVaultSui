@@ -7,18 +7,15 @@ yarn-error.log*
 pnpm-debug.log*
 lerna-debug.log*
 
-frontend/node_modules/
-next/node_modules/
+node_modules/
+.next/
 dist
 dist-ssr
 *.local
-
-# Backend data storage
-backend/data
-backend/storage/
-frontend/package-lock.json
-
+.env.e2e
+AGENTS.md
 docs/.issue/
+.data/
 
 # Editor directories and files
 .vscode/*
@@ -30,7 +27,16 @@ docs/.issue/
 *.njsproj
 *.sln
 *.sw?
-frontend/.env
-next/.env
 .claude/
 .env
+
+
+test-results/
+playwright-report/
+*.tsbuildinfo
+next-env.d.ts
+
+.vercel
+.env
+.env.*
+!.env.example
